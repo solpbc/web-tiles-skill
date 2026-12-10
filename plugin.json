@@ -1,0 +1,46 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "web-tiles",
+  "version": "0.1.0",
+  "description": "Build, validate, preview, inspect, and pack offline DASL Web Tiles (.tile CARv1 archives and MASL source directories).",
+  "author": {
+    "name": "sol pbc",
+    "url": "https://solpbc.org"
+  },
+  "homepage": "https://github.com/solpbc/web-tiles-skill",
+  "repository": "https://github.com/solpbc/web-tiles-skill",
+  "license": "MIT",
+  "keywords": [
+    "dasl",
+    "web-tiles",
+    "masl",
+    "car",
+    "atproto"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "DASL Web Tiles",
+        "shortDescription": "Build and pack DASL Web Tiles",
+        "longDescription": "Build, validate, preview, inspect, and pack offline DASL Web Tiles (.tile CARv1 archives with canonical DRISL MASL manifests) using zero-dependency Python and Node scripts.",
+        "developerName": "sol pbc",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Scaffold starter Web Tiles",
+          "Validate DASL and locked-view rules",
+          "Preview tp-data, tp-size, and tp-link locally",
+          "Pack and inspect .tile CARv1 archives"
+        ],
+        "websiteURL": "https://github.com/solpbc/web-tiles-skill",
+        "defaultPrompt": [
+          "Build a standalone interactive DASL Web Tile and pack it as a .tile file.",
+          "Validate my Web Tile directory against locked-view rules and fix any errors.",
+          "Inspect this .tile archive and verify its resource CIDs."
+        ],
+        "brandColor": "#1D4ED8",
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/logo.png"
+      }
+    }
+  }
+}

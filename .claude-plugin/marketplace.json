@@ -1,0 +1,33 @@
+{
+  "name": "solpbc-web-tiles",
+  "owner": {
+    "name": "sol pbc",
+    "url": "https://solpbc.org"
+  },
+  "metadata": {
+    "description": "Agent skill and zero-dependency toolkit for authoring DASL Web Tiles.",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "web-tiles",
+      "source": "./",
+      "description": "Build, validate, preview, inspect, and pack offline DASL Web Tiles (.tile CARv1 archives and MASL source directories).",
+      "version": "0.1.0",
+      "author": {
+        "name": "sol pbc",
+        "url": "https://solpbc.org"
+      },
+      "homepage": "https://github.com/solpbc/web-tiles-skill",
+      "repository": "https://github.com/solpbc/web-tiles-skill",
+      "license": "MIT",
+      "keywords": [
+        "dasl",
+        "web-tiles",
+        "masl",
+        "car",
+        "atproto"
+      ]
+    }
+  ]
+}

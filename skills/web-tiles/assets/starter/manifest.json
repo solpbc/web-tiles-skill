@@ -1,0 +1,17 @@
+{
+  "name": "Starter Tile",
+  "description": "A self-contained interactive DASL Web Tile with optional host data exchange.",
+  "theme_color": "#1D4ED8",
+  "background_color": "#FFFFFF",
+  "sizing": {
+    "width": 480,
+    "height": 340
+  },
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "128x128",
+      "purpose": "any"
+    }
+  ]
+}

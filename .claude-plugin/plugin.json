@@ -1,0 +1,21 @@
+{
+  "name": "web-tiles",
+  "displayName": "DASL Web Tiles",
+  "version": "0.1.0",
+  "description": "Build, validate, preview, inspect, and pack offline DASL Web Tiles (.tile CARv1 archives and MASL source directories).",
+  "author": {
+    "name": "sol pbc",
+    "url": "https://solpbc.org"
+  },
+  "homepage": "https://github.com/solpbc/web-tiles-skill",
+  "repository": "https://github.com/solpbc/web-tiles-skill",
+  "license": "MIT",
+  "icon": "./assets/logo.png",
+  "keywords": [
+    "dasl",
+    "web-tiles",
+    "masl",
+    "car",
+    "atproto"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "name": "solpbc-web-tiles",
+  "interface": {
+    "displayName": "DASL Web Tiles"
+  },
+  "plugins": [
+    {
+      "name": "web-tiles",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Starter Tile</title>
+  <link rel="icon" href="/icon.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="tile">
+    <header class="tile-header">
+      <h1 id="title">Starter Tile</h1>
+      <span id="host-badge" class="badge">Standalone</span>
+    </header>
+    <p class="lead">Everything in this tile runs offline from its own manifest.</p>
+    <div class="controls">
+      <button id="action-btn" type="button">Increment</button>
+      <output id="counter" aria-live="polite">0</output>
+    </div>
+    <pre id="host-log" class="log" hidden></pre>
+  </main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
