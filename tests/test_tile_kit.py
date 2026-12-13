@@ -541,6 +541,164 @@ def test_validation_negative_controls_parity(tmp_path: Path) -> None:
     assert "remote_url" in _error_codes(vp)
 
 
+def test_locked_profile_caps_per_path_totals_ascii_paths_and_rules_defaults(
+    tmp_path: Path,
+) -> None:
+    # 1. Safe ASCII paths enforced in locked profile (including rejecting trailing \n),
+    #    while dasl allows broader UTF-8/space/% paths.
+    d_paths = _make_tile(tmp_path, "non_ascii_paths")
+    (d_paths / "a b.txt").write_text("space\n", encoding="utf-8")
+    (d_paths / "caf\u00e9.txt").write_text("utf8\n", encoding="utf-8")
+    (d_paths / "%61.txt").write_text("pct\n", encoding="utf-8")
+    vp_l, vj_l = run_both("validate", str(d_paths), "--profile", "locked")
+    assert vp_l["ok"] is False and vj_l["ok"] is False
+    assert _error_codes(vp_l) == _error_codes(vj_l) == {"invalid_path"}
+    assert (
+        {e["path"] for e in vp_l["errors"]}
+        == {e["path"] for e in vj_l["errors"]}
+        == {"/a b.txt", "/caf\u00e9.txt", "/%61.txt"}
+    )
+    vp_d, vj_d = run_both("validate", str(d_paths), "--profile", "dasl")
+    assert vp_d["ok"] is True and vj_d["ok"] is True
+
+    # Trailing newline must be rejected in locked mode in both Python and Node.
+    d_nl = _make_tile(tmp_path, "trailing_nl")
+    (d_nl / "bad\n").write_text("nl\n", encoding="utf-8")
+    vp_nl, vj_nl = run_both("validate", str(d_nl), "--profile", "locked")
+    assert vp_nl["ok"] is False and vj_nl["ok"] is False
+    assert _error_codes(vp_nl) == _error_codes(vj_nl) == {"invalid_path"}
+    assert (
+        {e["path"] for e in vp_nl["errors"]} == {e["path"] for e in vj_nl["errors"]} == {"/bad\n"}
+    )
+
+    # 2. Locked resource count: 128 passes, 129 fails with too_many_resources (dasl allows 129).
+    d_cnt = _make_tile(tmp_path, "count_128")
+    existing = len(list(d_cnt.iterdir())) - 1  # minus manifest.json
+    for i in range(128 - existing):
+        (d_cnt / f"f{i}.txt").write_text("x", encoding="utf-8")
+    vp_128, vj_128 = run_both("validate", str(d_cnt), "--profile", "locked", "--strict")
+    assert vp_128["ok"] is True and vj_128["ok"] is True
+    assert vp_128["stats"]["resource_count"] == 128
+    assert vj_128["stats"]["resource_count"] == 128
+
+    (d_cnt / "extra.txt").write_text("x", encoding="utf-8")
+    vp_129, vj_129 = run_both("validate", str(d_cnt), "--profile", "locked")
+    assert vp_129["ok"] is False and vj_129["ok"] is False
+    assert _error_codes(vp_129) == _error_codes(vj_129) == {"too_many_resources"}
+    vp_129_d, vj_129_d = run_both("validate", str(d_cnt), "--profile", "dasl")
+    assert vp_129_d["ok"] is True and vj_129_d["ok"] is True
+
+    # 3. Locked single-asset cap: 1 MiB passes, 1 MiB + 1 B fails with asset_too_large.
+    d_asset = _make_tile(tmp_path, "asset_1m")
+    (d_asset / "blob.bin").write_bytes(b"a" * (1024 * 1024))
+    vp_1m, vj_1m = run_both("validate", str(d_asset), "--profile", "locked", "--strict")
+    assert vp_1m["ok"] is True and vj_1m["ok"] is True
+    (d_asset / "blob.bin").write_bytes(b"a" * (1024 * 1024 + 1))
+    vp_1m_over, vj_1m_over = run_both("validate", str(d_asset), "--profile", "locked")
+    assert vp_1m_over["ok"] is False and vj_1m_over["ok"] is False
+    assert _error_codes(vp_1m_over) == _error_codes(vj_1m_over) == {"asset_too_large"}
+
+    # 4. Exact 4 MiB per-path boundary (4,194,304 B passes; 4,194,305 B fails) using repeated blobs.
+    d_rep = _make_tile(tmp_path, "repeat_exact_4m")
+    base_bytes = sum(
+        p.stat().st_size for p in d_rep.iterdir() if p.is_file() and p.name != "manifest.json"
+    )
+    chunk = b"z" * (1024 * 1024)
+    for i in range(3):
+        (d_rep / f"dup{i}.bin").write_bytes(chunk)
+    rem = 4 * 1024 * 1024 - base_bytes - 3 * len(chunk)
+    assert 0 < rem <= 1024 * 1024
+    (d_rep / "fill.bin").write_bytes(b"f" * rem)
+    vp_exact, vj_exact = run_both("validate", str(d_rep), "--profile", "locked", "--strict")
+    assert vp_exact["ok"] is True and vj_exact["ok"] is True
+    assert vp_exact["stats"]["total_bytes"] == 4 * 1024 * 1024
+    assert vp_exact["stats"]["total_unique_bytes"] == 2 * 1024 * 1024
+    assert vp_exact["stats"] == vj_exact["stats"]
+    out_py = tmp_path / "exact4m-py.tile"
+    out_js = tmp_path / "exact4m-js.tile"
+    assert (
+        run_py("pack", str(d_rep), "-o", str(out_py), "--profile", "locked", "--strict").returncode
+        == 0
+    )
+    assert (
+        run_js("pack", str(d_rep), "-o", str(out_js), "--profile", "locked", "--strict").returncode
+        == 0
+    )
+    assert out_py.read_bytes() == out_js.read_bytes()
+
+    # Adding 1 single byte tips per-path total to 4,194,305 B -> package_too_large in validate & pack.
+    (d_rep / "fill.bin").write_bytes(b"f" * (rem + 1))
+    vp_over, vj_over = run_both("validate", str(d_rep), "--profile", "locked")
+    assert vp_over["ok"] is False and vj_over["ok"] is False
+    assert _error_codes(vp_over) == _error_codes(vj_over) == {"package_too_large"}
+    assert vp_over["stats"]["total_bytes"] == 4 * 1024 * 1024 + 1
+    assert vp_over["stats"] == vj_over["stats"]
+    assert (
+        run_py(
+            "pack", str(d_rep), "-o", str(tmp_path / "over-py.tile"), "--profile", "locked"
+        ).returncode
+        != 0
+    )
+    assert (
+        run_js(
+            "pack", str(d_rep), "-o", str(tmp_path / "over-js.tile"), "--profile", "locked"
+        ).returncode
+        != 0
+    )
+
+    # 5. --rules specifying {"profile": "locked"} without CLI --profile activates locked defaults
+    #    in both validate and pack, while partial rules.limits overrides supersede only that dimension.
+    rules_locked = tmp_path / "rules-locked.json"
+    rules_locked.write_text(json.dumps({"profile": "locked"}), encoding="utf-8")
+    vp_rl, vj_rl = run_both("validate", str(d_cnt), "--rules", str(rules_locked))
+    assert vp_rl["profile"] == "locked" and vj_rl["profile"] == "locked"
+    assert _error_codes(vp_rl) == _error_codes(vj_rl) == {"too_many_resources"}
+    assert (
+        run_py(
+            "pack", str(d_asset), "-o", str(tmp_path / "rl-py.tile"), "--rules", str(rules_locked)
+        ).returncode
+        != 0
+    )
+    assert (
+        run_js(
+            "pack", str(d_asset), "-o", str(tmp_path / "rl-js.tile"), "--rules", str(rules_locked)
+        ).returncode
+        != 0
+    )
+    # Partial rules.limits override (max_asset_bytes: 2 MiB) lets a 1 MiB + 1 B tile validate AND
+    # pack cleanly through cmd_pack's post-validation limit resolution, while keeping locked paths.
+    rules_partial = tmp_path / "rules-partial.json"
+    rules_partial.write_text(
+        json.dumps({"profile": "locked", "limits": {"max_asset_bytes": 2 * 1024 * 1024}}),
+        encoding="utf-8",
+    )
+    vp_part, vj_part = run_both("validate", str(d_asset), "--rules", str(rules_partial))
+    assert vp_part["ok"] is True and vj_part["ok"] is True
+    p_part_py = tmp_path / "partial-py.tile"
+    p_part_js = tmp_path / "partial-js.tile"
+    assert (
+        run_py("pack", str(d_asset), "-o", str(p_part_py), "--rules", str(rules_partial)).returncode
+        == 0
+    )
+    assert (
+        run_js("pack", str(d_asset), "-o", str(p_part_js), "--rules", str(rules_partial)).returncode
+        == 0
+    )
+    assert p_part_py.read_bytes() == p_part_js.read_bytes()
+    # The partial asset override still enforces locked 128-resource cap and ASCII paths,
+    # while explicit CLI --max-resources 256 overrides locked's 128 cap without loosening ASCII paths.
+    vp_part_cnt, vj_part_cnt = run_both("validate", str(d_cnt), "--rules", str(rules_partial))
+    assert _error_codes(vp_part_cnt) == _error_codes(vj_part_cnt) == {"too_many_resources"}
+    vp_cli_ovr, vj_cli_ovr = run_both(
+        "validate", str(d_cnt), "--rules", str(rules_locked), "--max-resources", "256"
+    )
+    assert vp_cli_ovr["ok"] is True and vj_cli_ovr["ok"] is True
+    vp_ovr_p, vj_ovr_p = run_both(
+        "validate", str(d_paths), "--rules", str(rules_locked), "--max-resources", "256"
+    )
+    assert _error_codes(vp_ovr_p) == _error_codes(vj_ovr_p) == {"invalid_path"}
+
+
 def test_security_hardening_symlinks_escaping_and_unknown_flags(tmp_path: Path) -> None:
     # 1. Unknown and misplaced CLI flags fail loudly with exit 2 in both Python and Node,
     #    and subcommand --help lists subcommand-specific flags in both runtimes.

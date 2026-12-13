@@ -17,7 +17,8 @@ Use `--profile locked` with `tile-kit validate` and `tile-kit pack` (and `--stri
 | **Raster icons** | First icon required; every icon must be a valid PNG, JPEG, or WebP (verified by magic bytes and dimensions), `<= 256 KiB`, `<= 1024 px` per side. `purpose: "any"` recommended on the first icon. | Native app card grids render raster icons directly and fall back to letter chips for SVG or oversized files. Use `tile-kit icon` if no image tool is installed. |
 | **Colors** | `theme_color` and `background_color` must use `#RGB` or `#RRGGBB`. | Native host card palettes parse hex colors directly without CSS color evaluators. |
 | **Headers** | Strict 9-header subset: `content-type`, `content-language`, `content-security-policy`, `content-disposition`, `referrer-policy`, `permissions-policy`, `sourcemap`, `speculation-rules`, `x-content-type-options`. No `report-uri` or `report-to` in CSP. | Narrow header allowlist prevents host-side header injection and CSP reporting leaks. |
-| **Package caps** | Max `256` resources, `8 MiB` per resource, `32 MiB` unique bytes total, `1 MiB` DRISL manifest. | Intersection of common native host limits. Override with `--max-resources`, `--max-asset`, `--max-total`, or `--rules`. |
+| **Resource paths** | Leading `/`, `1..=512` bytes, ASCII `[A-Za-z0-9/._~-]` only (no spaces, `%`, non-ASCII characters, `//`, `.`, `..`, trailing `/` except `/`, or `/.well-known/web-tiles`). | Strict intersection accepted identically by hardened native loaders on Linux, Windows, macOS, iOS, and Android. |
+| **Package caps** | Max `128` resources, `1 MiB` per resource, `4 MiB` total counted across every resource path (repeated identical blobs count once per path), `1 MiB` DRISL manifest. | Keeps locked-view packages fast and bounded across all native hosts without repeated-CID amplification. Override with `--max-resources`, `--max-asset`, `--max-total`, or `--rules`. |
 
 ## Responsive, Audio & Chrome Guidelines
 
@@ -48,9 +49,9 @@ Host-specific skills can extend `tile-kit validate` and `tile-kit pack` without 
   "require_icon": true,
   "require_icon_purpose": "any",
   "limits": {
-    "max_resources": 256,
-    "max_asset_bytes": 8388608,
-    "max_total_bytes": 33554432,
+    "max_resources": 128,
+    "max_asset_bytes": 1048576,
+    "max_total_bytes": 4194304,
     "max_manifest_bytes": 1048576,
     "max_icon_bytes": 262144,
     "max_icon_dim": 1024

@@ -32,12 +32,16 @@ const DEFAULT_MAX_MANIFEST_BYTES = 1_048_576;
 const DEFAULT_MAX_RESOURCE_COUNT = 256;
 const DEFAULT_MAX_ASSET_BYTES = 8 * 1024 * 1024;
 const DEFAULT_MAX_TOTAL_BYTES = 32 * 1024 * 1024;
+const LOCKED_MAX_RESOURCE_COUNT = 128;
+const LOCKED_MAX_ASSET_BYTES = 1024 * 1024;
+const LOCKED_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_ICON_BYTES = 256 * 1024;
 const DEFAULT_MAX_ICON_DIM = 1024;
 const MAX_DRISL_DEPTH = 32;
 const MAX_PATH_BYTES = 512;
 const MAX_HEADER_VALUE_BYTES = 4096;
 const MAX_ICON_COUNT = 16;
+const LOCKED_PATH_RE = /^[A-Za-z0-9/._~-]+$/;
 
 const DASL_ALLOWED_HEADERS = new Set([
   'content-disposition',
@@ -866,14 +870,20 @@ function mediaTypeEssence(ct) {
   return String(ct || '').split(';', 1)[0].trim().toLowerCase();
 }
 
-function validateResourcePath(rpath) {
+function validateResourcePath(rpath, locked = false) {
   const encoded = Buffer.from(rpath, 'utf8');
   if (!rpath || encoded.length > MAX_PATH_BYTES || !rpath.startsWith('/')) {
     return ['invalid_path', `resource path '${rpath}' must start with '/' and be 1..=${MAX_PATH_BYTES} bytes`];
   }
-  for (const b of encoded) {
-    if (b <= 0x1f || b === 0x7f || b === 0x5c || b === 0x3f || b === 0x23) {
-      return ['invalid_path', `resource path '${rpath}' contains forbidden characters`];
+  if (locked) {
+    if (!LOCKED_PATH_RE.test(rpath)) {
+      return ['invalid_path', `resource path '${rpath}' may use only ASCII [A-Za-z0-9/._~-] in locked profile`];
+    }
+  } else {
+    for (const b of encoded) {
+      if (b <= 0x1f || b === 0x7f || b === 0x5c || b === 0x3f || b === 0x23) {
+        return ['invalid_path', `resource path '${rpath}' contains forbidden characters`];
+      }
     }
   }
   if (rpath.length > 1 && rpath.endsWith('/')) {
@@ -1096,9 +1106,12 @@ function validateTileDir(
   }
 
   const limits = customRules.limits && typeof customRules.limits === 'object' ? customRules.limits : {};
-  const limResources = maxResources ?? Number(limits.max_resources ?? DEFAULT_MAX_RESOURCE_COUNT);
-  const limAsset = maxAssetBytes ?? Number(limits.max_asset_bytes ?? DEFAULT_MAX_ASSET_BYTES);
-  const limTotal = maxTotalBytes ?? Number(limits.max_total_bytes ?? DEFAULT_MAX_TOTAL_BYTES);
+  const defaultResources = profile === 'locked' ? LOCKED_MAX_RESOURCE_COUNT : DEFAULT_MAX_RESOURCE_COUNT;
+  const defaultAsset = profile === 'locked' ? LOCKED_MAX_ASSET_BYTES : DEFAULT_MAX_ASSET_BYTES;
+  const defaultTotal = profile === 'locked' ? LOCKED_MAX_TOTAL_BYTES : DEFAULT_MAX_TOTAL_BYTES;
+  const limResources = maxResources ?? Number(limits.max_resources ?? defaultResources);
+  const limAsset = maxAssetBytes ?? Number(limits.max_asset_bytes ?? defaultAsset);
+  const limTotal = maxTotalBytes ?? Number(limits.max_total_bytes ?? defaultTotal);
   const limManifest = Number(limits.max_manifest_bytes ?? DEFAULT_MAX_MANIFEST_BYTES);
   const limIconBytes = Number(limits.max_icon_bytes ?? DEFAULT_MAX_ICON_BYTES);
   const limIconDim = Number(limits.max_icon_dim ?? DEFAULT_MAX_ICON_DIM);
@@ -1213,8 +1226,9 @@ function validateTileDir(
 
   const byPath = new Map();
   const uniqueCids = new Map();
+  const strictPaths = profile === 'locked';
   for (const lf of loaded.files) {
-    const perr = validateResourcePath(lf.resourcePath);
+    const perr = validateResourcePath(lf.resourcePath, strictPaths);
     if (perr) {
       addIssue(errors, perr[0], perr[1], lf.resourcePath);
       continue;
@@ -1233,7 +1247,7 @@ function validateTileDir(
 
   const declaredRes = manifest.resources && typeof manifest.resources === 'object' ? manifest.resources : {};
   for (const [resKey, resVal] of Object.entries(declaredRes)) {
-    const perr = validateResourcePath(resKey);
+    const perr = validateResourcePath(resKey, strictPaths);
     if (perr) {
       addIssue(errors, perr[0], perr[1], resKey);
       continue;
@@ -1278,9 +1292,15 @@ function validateTileDir(
   if (byPath.size > limResources) {
     addIssue(errors, 'too_many_resources', `tile has ${byPath.size} resources (limit ${limResources})`);
   }
+  let totalBytes = 0;
+  for (const lf of byPath.values()) totalBytes += lf.data.length;
   let totalUniqueBytes = 0;
   for (const sz of uniqueCids.values()) totalUniqueBytes += sz;
-  if (totalUniqueBytes > limTotal) {
+  if (profile === 'locked') {
+    if (totalBytes > limTotal) {
+      addIssue(errors, 'package_too_large', `total resource bytes across paths ${totalBytes} exceeds ${limTotal}`);
+    }
+  } else if (totalUniqueBytes > limTotal) {
     addIssue(errors, 'package_too_large', `total unique resource bytes ${totalUniqueBytes} exceeds ${limTotal}`);
   }
 
@@ -1520,6 +1540,7 @@ function validateTileDir(
     stats: {
       resource_count: byPath.size,
       unique_blob_count: uniqueCids.size,
+      total_bytes: totalBytes,
       total_unique_bytes: totalUniqueBytes,
       manifest_drisl_bytes: manifestDrislBytes,
       has_wasm: hasWasm,
@@ -1689,11 +1710,12 @@ function cmdPack(opts) {
   if (!validation.ok) {
     return { ok: false, error: 'validation failed; fix errors before packing', errors: validation.errors, warnings: validation.warnings };
   }
-  let allowed = validation.profile === 'locked' ? LOCKED_ALLOWED_HEADERS : DASL_ALLOWED_HEADERS;
-  let limTotal = opts.maxTotal ?? DEFAULT_MAX_TOTAL_BYTES;
-  let limAsset = opts.maxAsset ?? DEFAULT_MAX_ASSET_BYTES;
+  const effectiveLocked = validation.profile === 'locked';
+  let allowed = effectiveLocked ? LOCKED_ALLOWED_HEADERS : DASL_ALLOWED_HEADERS;
+  let limTotal = opts.maxTotal ?? (effectiveLocked ? LOCKED_MAX_TOTAL_BYTES : DEFAULT_MAX_TOTAL_BYTES);
+  let limAsset = opts.maxAsset ?? (effectiveLocked ? LOCKED_MAX_ASSET_BYTES : DEFAULT_MAX_ASSET_BYTES);
   let limManifest = DEFAULT_MAX_MANIFEST_BYTES;
-  let limResources = opts.maxResources ?? DEFAULT_MAX_RESOURCE_COUNT;
+  let limResources = opts.maxResources ?? (effectiveLocked ? LOCKED_MAX_RESOURCE_COUNT : DEFAULT_MAX_RESOURCE_COUNT);
   if (opts.rules && fs.existsSync(opts.rules)) {
     try {
       const cr = JSON.parse(fs.readFileSync(opts.rules, 'utf8'));
@@ -2475,7 +2497,7 @@ options:
   --profile dasl|locked  Validation profile (default: dasl)
   --rules FILE           Optional JSON rules file
   --strict               Treat warnings as errors
-  --max-total BYTES      Override max unique resource bytes
+  --max-total BYTES      Override max total resource bytes (per-path in locked, unique in dasl)
   --max-asset BYTES      Override max single resource bytes
   --max-resources N      Override max resource count
   --json                 Emit JSON output`,
@@ -2489,7 +2511,7 @@ options:
   --rules FILE           Optional JSON rules file
   --strict               Treat warnings as errors before packing
   --force                Allow packing a directory containing .git
-  --max-total BYTES      Override max unique resource bytes
+  --max-total BYTES      Override max total resource bytes (per-path in locked, unique in dasl)
   --max-asset BYTES      Override max single resource bytes
   --max-resources N      Override max resource count
   --json                 Emit JSON output`,

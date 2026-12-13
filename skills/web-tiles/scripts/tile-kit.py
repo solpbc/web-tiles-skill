@@ -57,12 +57,16 @@ DEFAULT_MAX_MANIFEST_BYTES = 1_048_576  # 1 MiB
 DEFAULT_MAX_RESOURCE_COUNT = 256
 DEFAULT_MAX_ASSET_BYTES = 8 * 1024 * 1024  # 8 MiB
 DEFAULT_MAX_TOTAL_BYTES = 32 * 1024 * 1024  # 32 MiB
+LOCKED_MAX_RESOURCE_COUNT = 128
+LOCKED_MAX_ASSET_BYTES = 1024 * 1024  # 1 MiB
+LOCKED_MAX_TOTAL_BYTES = 4 * 1024 * 1024  # 4 MiB (counted per resource path)
 DEFAULT_MAX_ICON_BYTES = 256 * 1024  # 256 KiB
 DEFAULT_MAX_ICON_DIM = 1024
 MAX_DRISL_DEPTH = 32
 MAX_PATH_BYTES = 512
 MAX_HEADER_VALUE_BYTES = 4096
 MAX_ICON_COUNT = 16
+LOCKED_PATH_RE = re.compile(r"\A[A-Za-z0-9/._~-]+\Z")
 
 DASL_ALLOWED_HEADERS = frozenset(
     {
@@ -877,7 +881,7 @@ def media_type_essence(content_type: str) -> str:
     return content_type.split(";", 1)[0].strip().lower()
 
 
-def validate_resource_path(path: str) -> tuple[str, str] | None:
+def validate_resource_path(path: str, *, locked: bool = False) -> tuple[str, str] | None:
     """Return (code, message) if invalid, else None."""
     encoded = path.encode("utf-8")
     if not path or len(encoded) > MAX_PATH_BYTES or not path.startswith("/"):
@@ -885,7 +889,13 @@ def validate_resource_path(path: str) -> tuple[str, str] | None:
             "invalid_path",
             f"resource path '{path}' must start with '/' and be 1..={MAX_PATH_BYTES} bytes",
         )
-    if any(b <= 0x1F or b == 0x7F or b in (ord("\\"), ord("?"), ord("#")) for b in encoded):
+    if locked:
+        if not LOCKED_PATH_RE.fullmatch(path):
+            return (
+                "invalid_path",
+                f"resource path '{path}' may use only ASCII [A-Za-z0-9/._~-] in locked profile",
+            )
+    elif any(b <= 0x1F or b == 0x7F or b in (ord("\\"), ord("?"), ord("#")) for b in encoded):
         return ("invalid_path", f"resource path '{path}' contains forbidden characters")
     if len(path) > 1 and path.endswith("/"):
         return ("invalid_path", f"non-root resource path '{path}' must not end with '/'")
@@ -1160,20 +1170,25 @@ def validate_tile_dir(
         )
 
     limits = custom_rules.get("limits", {}) if isinstance(custom_rules.get("limits"), dict) else {}
+    default_resources = (
+        LOCKED_MAX_RESOURCE_COUNT if profile == "locked" else DEFAULT_MAX_RESOURCE_COUNT
+    )
+    default_asset = LOCKED_MAX_ASSET_BYTES if profile == "locked" else DEFAULT_MAX_ASSET_BYTES
+    default_total = LOCKED_MAX_TOTAL_BYTES if profile == "locked" else DEFAULT_MAX_TOTAL_BYTES
     lim_resources = (
         max_resources
         if max_resources is not None
-        else int(limits.get("max_resources", DEFAULT_MAX_RESOURCE_COUNT))
+        else int(limits.get("max_resources", default_resources))
     )
     lim_asset = (
         max_asset_bytes
         if max_asset_bytes is not None
-        else int(limits.get("max_asset_bytes", DEFAULT_MAX_ASSET_BYTES))
+        else int(limits.get("max_asset_bytes", default_asset))
     )
     lim_total = (
         max_total_bytes
         if max_total_bytes is not None
-        else int(limits.get("max_total_bytes", DEFAULT_MAX_TOTAL_BYTES))
+        else int(limits.get("max_total_bytes", default_total))
     )
     lim_manifest = int(limits.get("max_manifest_bytes", DEFAULT_MAX_MANIFEST_BYTES))
     lim_icon_bytes = int(limits.get("max_icon_bytes", DEFAULT_MAX_ICON_BYTES))
@@ -1374,8 +1389,9 @@ def validate_tile_dir(
     # Resource collection & path/size/header checks
     by_path: dict[str, LoadedFile] = {}
     unique_cids: dict[CidLink, int] = {}
+    strict_paths = profile == "locked"
     for lf in loaded.files:
-        path_err = validate_resource_path(lf.resource_path)
+        path_err = validate_resource_path(lf.resource_path, locked=strict_paths)
         if path_err:
             add_issue(errors, path_err[0], path_err[1], lf.resource_path)
             continue
@@ -1401,7 +1417,7 @@ def validate_tile_dir(
     # Check declared resources in manifest.json that don't correspond to files
     declared_res = manifest.get("resources") if isinstance(manifest.get("resources"), dict) else {}
     for res_key, res_val in declared_res.items():
-        perr = validate_resource_path(res_key)
+        perr = validate_resource_path(res_key, locked=strict_paths)
         if perr:
             add_issue(errors, perr[0], perr[1], res_key)
             continue
@@ -1489,8 +1505,16 @@ def validate_tile_dir(
             f"tile has {len(by_path)} resources (limit {lim_resources})",
         )
 
+    total_bytes = sum(len(lf.data) for lf in by_path.values())
     total_unique_bytes = sum(unique_cids.values())
-    if total_unique_bytes > lim_total:
+    if profile == "locked":
+        if total_bytes > lim_total:
+            add_issue(
+                errors,
+                "package_too_large",
+                f"total resource bytes across paths {total_bytes} exceeds {lim_total}",
+            )
+    elif total_unique_bytes > lim_total:
         add_issue(
             errors,
             "package_too_large",
@@ -1943,6 +1967,7 @@ def validate_tile_dir(
         "stats": {
             "resource_count": len(by_path),
             "unique_blob_count": len(unique_cids),
+            "total_bytes": total_bytes,
             "total_unique_bytes": total_unique_bytes,
             "manifest_drisl_bytes": manifest_bytes_len,
             "has_wasm": has_wasm,
@@ -2227,12 +2252,19 @@ def cmd_pack(args: argparse.Namespace) -> dict[str, Any]:
 
     effective_profile = validation["profile"]
     allowed = LOCKED_ALLOWED_HEADERS if effective_profile == "locked" else DASL_ALLOWED_HEADERS
-    lim_total = args.max_total if args.max_total is not None else DEFAULT_MAX_TOTAL_BYTES
-    lim_asset = args.max_asset if args.max_asset is not None else DEFAULT_MAX_ASSET_BYTES
-    lim_manifest = DEFAULT_MAX_MANIFEST_BYTES
-    lim_resources = (
-        args.max_resources if args.max_resources is not None else DEFAULT_MAX_RESOURCE_COUNT
+    default_total = (
+        LOCKED_MAX_TOTAL_BYTES if effective_profile == "locked" else DEFAULT_MAX_TOTAL_BYTES
     )
+    default_asset = (
+        LOCKED_MAX_ASSET_BYTES if effective_profile == "locked" else DEFAULT_MAX_ASSET_BYTES
+    )
+    default_resources = (
+        LOCKED_MAX_RESOURCE_COUNT if effective_profile == "locked" else DEFAULT_MAX_RESOURCE_COUNT
+    )
+    lim_total = args.max_total if args.max_total is not None else default_total
+    lim_asset = args.max_asset if args.max_asset is not None else default_asset
+    lim_manifest = DEFAULT_MAX_MANIFEST_BYTES
+    lim_resources = args.max_resources if args.max_resources is not None else default_resources
     if rules_p is not None and rules_p.is_file():
         try:
             cr = json.loads(rules_p.read_text(encoding="utf-8"))
@@ -3263,7 +3295,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--strict", action="store_true", help="Treat warnings as validation failures"
     )
     p_val.add_argument(
-        "--max-total", type=int, default=None, help="Override max unique resource bytes"
+        "--max-total",
+        type=int,
+        default=None,
+        help="Override max total resource bytes (per-path in locked, unique in dasl)",
     )
     p_val.add_argument(
         "--max-asset", type=int, default=None, help="Override max single resource bytes"
@@ -3294,7 +3329,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--force", action="store_true", help="Allow packing a directory containing .git"
     )
     p_pack.add_argument(
-        "--max-total", type=int, default=None, help="Override max unique resource bytes"
+        "--max-total",
+        type=int,
+        default=None,
+        help="Override max total resource bytes (per-path in locked, unique in dasl)",
     )
     p_pack.add_argument(
         "--max-asset", type=int, default=None, help="Override max single resource bytes"

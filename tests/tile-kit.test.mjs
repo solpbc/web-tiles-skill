@@ -114,3 +114,30 @@ test('Node CLI icon generator emits valid PNG dimensions', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('Node CLI enforces locked 128/1MiB/4MiB per-path caps and ASCII paths including via --rules', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tile-kit-locked-'));
+  try {
+    const dir = path.join(tmp, 'tile');
+    fs.cpSync(STARTER_DIR, dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'bad name.txt'), 'space\n');
+    const rulesFile = path.join(tmp, 'locked.json');
+    fs.writeFileSync(rulesFile, JSON.stringify({ profile: 'locked' }));
+
+    const badPath = runJs(['validate', dir, '--rules', rulesFile, '--json']);
+    assert.notEqual(badPath.status, 0);
+    assert.ok(JSON.parse(badPath.stdout).errors.some((e) => e.code === 'invalid_path'));
+
+    fs.unlinkSync(path.join(dir, 'bad name.txt'));
+    const chunk = Buffer.alloc(1024 * 1024, 0x61);
+    for (let i = 0; i < 4; i++) fs.writeFileSync(path.join(dir, `dup${i}.bin`), chunk);
+    const rep = runJs(['validate', dir, '--rules', rulesFile, '--json']);
+    assert.notEqual(rep.status, 0);
+    const repJson = JSON.parse(rep.stdout);
+    assert.ok(repJson.errors.some((e) => e.code === 'package_too_large'));
+    assert.ok(repJson.stats.total_bytes > 4 * 1024 * 1024);
+    assert.ok(repJson.stats.total_unique_bytes < 2 * 1024 * 1024);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
